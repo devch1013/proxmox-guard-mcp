@@ -4,7 +4,33 @@ A small, security-first MCP server and skill set for running a Proxmox VE homela
 production cluster: VM management, security auditing, and the network edge (nginx, firewalls)
 in front of it.
 
-> Status: design stage. Nothing here is usable yet.
+> Status: early. `pve_search` and `pve_get` (read-only) work; they are tested against the
+> published API schema but not yet against a live cluster. Writes and host checks are not built.
+
+## Try it
+
+Create an API token for a user with the `PVEAuditor` role, copy `/etc/pve/pve-root-ca.pem`
+from a node, then add the server to your MCP client:
+
+```json
+{
+  "mcpServers": {
+    "proxmox-guard": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/proxmox-guard-mcp", "proxmox-guard-mcp"],
+      "env": {
+        "PVE_HOST": "pve1.example.lan",
+        "PVE_TOKEN_ID": "audit@pve!mcp",
+        "PVE_TOKEN_SECRET_CMD": "security find-generic-password -w -s proxmox-guard-mcp",
+        "PVE_CA_FILE": "/path/to/pve-root-ca.pem"
+      }
+    }
+  }
+}
+```
+
+`PVE_TOKEN_SECRET_CMD` reads the secret from a keychain or password manager so it never sits
+in a config file; `PVE_TOKEN_SECRET` is accepted too. TLS verification can't be turned off.
 
 ## Goals
 
