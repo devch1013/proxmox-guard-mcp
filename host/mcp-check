@@ -1,0 +1,62 @@
+#!/bin/sh
+# mcp-check: the only program the mcp-audit SSH key can run (see install.sh).
+#
+# sshd puts whatever the client asked for in SSH_ORIGINAL_COMMAND and runs this instead. The
+# request must be exactly one of the names below; nothing from it is ever passed to a shell.
+# Every check is a fixed, read-only command. Root-only ones go through sudo, and sudoers
+# (written by install.sh) allows exactly these command lines and no others.
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+
+need() {
+    command -v "$1" >/dev/null 2>&1 || { echo "not installed: $1"; exit 3; }
+}
+
+case "${SSH_ORIGINAL_COMMAND:-list}" in
+list)
+    echo "os_info listening_ports firewall_rules nginx_config ssh_config pending_updates failed_services login_users fail2ban_status"
+    ;;
+os_info)
+    cat /etc/os-release
+    uname -r
+    uptime
+    ;;
+listening_ports)
+    sudo -n /usr/bin/ss -tulnpH
+    ;;
+firewall_rules)
+    if command -v nft >/dev/null 2>&1; then
+        sudo -n /usr/sbin/nft list ruleset
+    else
+        need iptables-save
+        sudo -n /usr/sbin/iptables-save
+    fi
+    ;;
+nginx_config)
+    need nginx
+    sudo -n /usr/sbin/nginx -T 2>&1
+    ;;
+ssh_config)
+    sudo -n /usr/sbin/sshd -T
+    ;;
+pending_updates)
+    need apt
+    apt list --upgradable 2>/dev/null
+    ;;
+failed_services)
+    systemctl --failed --no-legend --plain
+    ;;
+login_users)
+    # Accounts that can get a shell.
+    grep -Ev ':(/usr/sbin/nologin|/sbin/nologin|/bin/false|/usr/bin/false)$' /etc/passwd | cut -d: -f1,3,6,7
+    ;;
+fail2ban_status)
+    need fail2ban-client
+    sudo -n /usr/bin/fail2ban-client status
+    ;;
+*)
+    echo "unknown check" >&2
+    exit 2
+    ;;
+esac
