@@ -4,8 +4,8 @@ A small, security-first MCP server and skill set for running a Proxmox VE homela
 production cluster: VM management, security auditing, and the network edge (nginx, firewalls)
 in front of it.
 
-> Status: early. `pve_search` and `pve_get` (read-only) work; they are tested against the
-> published API schema but not yet against a live cluster. Writes and host checks are not built.
+> Status: early. `pve_search`, `pve_get` and `host_check` (all read-only) exist. They pass
+> their tests but have not yet been run against a live cluster or host. Writes are not built.
 
 ## Try it
 
@@ -43,6 +43,37 @@ in a config file; `PVE_TOKEN_SECRET` is accepted too. TLS verification can't be 
   shown as a proposal and applied only after the user approves that specific change.
 - **Beyond Proxmox.** Audits what is actually exposed: port forwards, reverse proxy config,
   TLS, firewall rules, SSH settings, pending updates.
+
+## Host checks
+
+`host_check` looks inside the Proxmox host, VMs and containers: listening ports, firewall
+rules, `nginx -T`, `sshd -T`, pending updates, failed services, login users, fail2ban.
+
+It is not a shell. On each target (Debian, Ubuntu, Proxmox), as root:
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/mcp-audit -C mcp-audit      # once, on your machine
+cd host && ./install.sh "$(cat mcp-audit.pub)" 192.0.2.10   # on the target; the IP is optional
+```
+
+That creates user `mcp-audit`. Its key can run one program, `/usr/local/sbin/mcp-check`, which
+accepts only the exact check names and runs fixed commands; sudoers allows exactly the
+root command lines those checks need. sshd and sudo enforce this on the target, so a
+compromised MCP server or a stolen key can run those read-only checks and nothing else.
+
+On your machine, list the hosts and record their host keys:
+
+```sh
+mkdir -p ~/.config/proxmox-guard-mcp && cd ~/.config/proxmox-guard-mcp
+echo '{"edge": {"address": "10.0.0.5"}, "pve1": {"address": "10.0.0.2"}}' > hosts.json
+ssh-keyscan 10.0.0.5 10.0.0.2 >> known_hosts    # compare fingerprints before trusting
+```
+
+and add `"GUARD_SSH_KEY": "/Users/you/.ssh/mcp-audit"` to the server's `env`. Callers choose
+a host by name from `hosts.json`; no other address can be reached.
+
+Note that `nginx_config` output goes to the model. Keep secrets out of nginx config comments
+and inline values, or don't run that check on hosts where they are.
 
 ## Planned tools
 
