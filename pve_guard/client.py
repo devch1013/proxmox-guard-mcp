@@ -13,10 +13,15 @@ Environment:
     PVE_CA_FILE           CA to verify the node against (/etc/pve/pve-root-ca.pem from any
                           node). Without it the system CAs are used. There is no switch to
                           turn verification off.
+    PVE_FINGERPRINT       instead of PVE_CA_FILE: the SHA-256 fingerprint of the node's
+                          certificate (Node > System > Certificates in the web UI). Only that
+                          exact certificate is accepted, under any address. Use it when you
+                          reach the node by a name or IP its certificate doesn't list.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shlex
 import ssl
@@ -42,7 +47,27 @@ def _secret() -> str:
     raise ConfigError("Set PVE_TOKEN_SECRET or PVE_TOKEN_SECRET_CMD")
 
 
-def _tls() -> ssl.SSLContext:
+def _pinned(host: str, port: int, pin: str) -> ssl.SSLContext:
+    """A context that trusts only the certificate with SHA-256 fingerprint `pin`."""
+    try:
+        pem = ssl.get_server_certificate((host, port), timeout=10)
+    except OSError as e:
+        raise ConfigError(f"Can't reach {host}:{port} to check its certificate: {e}") from e
+    seen = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    if seen != pin.replace(":", "").strip().lower():
+        raise ConfigError(f"PVE_FINGERPRINT mismatch: {host}:{port} presents {seen}")
+    # That certificate is now the only trust anchor, so every later connection must present
+    # it too. The name isn't checked: the pin already identifies the node.
+    ctx = ssl.create_default_context(cadata=pem)
+    ctx.check_hostname = False
+    ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    return ctx
+
+
+def _tls(host: str, port: int) -> ssl.SSLContext:
+    if pin := os.getenv("PVE_FINGERPRINT"):
+        return _pinned(host, port, pin)
     ca = os.getenv("PVE_CA_FILE")
     try:
         ctx = ssl.create_default_context(cafile=ca or None)
@@ -62,10 +87,11 @@ class ReadClient:
         if not host or not token_id:
             raise ConfigError("Set PVE_HOST and PVE_TOKEN_ID")
         self.host = host
-        self.origin = f"https://{host}:{os.getenv('PVE_PORT', '8006')}"
+        port = int(os.getenv("PVE_PORT", "8006"))
+        self.origin = f"https://{host}:{port}"
         self._auth = {"Authorization": f"PVEAPIToken={token_id}={_secret()}"}
         self._http = httpx.AsyncClient(
-            verify=True if transport else _tls(), transport=transport, timeout=30.0
+            verify=True if transport else _tls(host, port), transport=transport, timeout=30.0
         )
 
     async def get(self, encoded_path: str, params: dict[str, Any] | None = None) -> Any:
