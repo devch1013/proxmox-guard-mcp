@@ -32,6 +32,10 @@ from a node, then add the server to your MCP client:
 `PVE_TOKEN_SECRET_CMD` reads the secret from a keychain or password manager so it never sits
 in a config file; `PVE_TOKEN_SECRET` is accepted too. TLS verification can't be turned off.
 
+If you reach the node by an address its certificate doesn't list (a forwarded port, a VPN
+address), set `PVE_FINGERPRINT` instead of `PVE_CA_FILE`: the SHA-256 fingerprint shown under
+Node > System > Certificates. Only that exact certificate is then accepted.
+
 ## Goals
 
 - **Light.** A handful of tools instead of one tool per API endpoint. The Proxmox API is
