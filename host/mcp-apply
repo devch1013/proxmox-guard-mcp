@@ -1,0 +1,8 @@
+#!/bin/sh
+# mcp-apply: what sshd runs for the mcp-apply key, whatever the client asked for. It splits the
+# request into words (no eval, no globbing) and hands them to the root script, which checks
+# every word itself.
+set -fu
+# shellcheck disable=SC2086
+set -- ${SSH_ORIGINAL_COMMAND:-}
+exec sudo -n /usr/local/sbin/mcp-apply-root "$@"

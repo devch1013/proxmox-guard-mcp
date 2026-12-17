@@ -105,6 +105,7 @@ and inline values, or don't run that check on hosts where they are.
 | `host_check` | Run a named read-only check on a host or guest |
 | `pve_write` | Change through the Proxmox API, after the user approves the request |
 | `opn_write` | Change on OPNsense, after the user approves the request |
+| `host_apply` | Replace one nginx file on a host, after the user approves the diff |
 
 ## Changes
 
@@ -124,6 +125,11 @@ Nothing changes unless the person at the keyboard says yes to the exact request:
    `/vms`); without it `pve_write` is unavailable and everything else still works.
 4. Every attempt, approved or not, is appended to `~/.local/state/proxmox-guard-mcp/audit.jsonl`.
 
+`host_apply` needs a second account on the host, set up with `host/install-apply.sh` and its
+own key in `GUARD_APPLY_KEY`. That key can only run a script that replaces a file in
+`/etc/nginx/conf.d` or `/etc/nginx/sites-available`, keeps a backup, runs `nginx -t`, undoes
+the change if the test fails, and reloads nginx.
+
 Never writable, whoever approves: Proxmox accounts and permissions, guest-agent commands,
 the QEMU monitor, consoles and tunnels; OPNsense accounts, firmware, power, backups and cron.
 
@@ -134,13 +140,18 @@ the QEMU monitor, consoles and tunnels; OPNsense accounts, firmware, power, back
   port-forward rules, VPN peers. Reports findings with proposed fixes and
   changes nothing.
 
-For Claude Code, link it into your skills directory:
+- `exposure-map` — what is reachable from where (internet, LAN, VPN, guest networks) and
+  which of those paths shouldn't exist.
+- `nginx-review` — review nginx on a host; fixes are applied one file at a time, each as a
+  diff the user approves.
+- `vm-safe-change` — change a guest with a snapshot or backup first, verification after,
+  and a stated way back.
+
+For Claude Code, link them into your skills directory:
 
 ```sh
-ln -s "$PWD/skills/infra-audit" ~/.claude/skills/infra-audit
+for s in skills/*/; do ln -s "$PWD/$s" ~/.claude/skills/; done
 ```
-
-Planned: `exposure-map`, `nginx-review`, `vm-safe-change`
 
 ## Security model
 

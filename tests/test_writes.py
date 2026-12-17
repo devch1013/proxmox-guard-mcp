@@ -104,3 +104,25 @@ def test_opnsense_write_limits():
 def test_redact_keeps_empty_and_masks_new_names():
     assert server.redact({"otp_seed": "", "psk": "k", "token": "t", "name": "a"}) == {
         "otp_seed": "", "psk": "***", "token": "***", "name": "a"}  # fmt: skip
+
+
+def test_host_apply_shows_the_diff(monkeypatch, tmp_path):
+    monkeypatch.setenv("GUARD_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
+    calls = []
+
+    async def fake_apply(host, action, file, content=None):
+        calls.append((host, action, file, content))
+        return "server_tokens on;\n" if action == "show" else "applied conf.d/sec.conf"
+
+    monkeypatch.setattr(server.hosts, "apply", fake_apply)
+    args = {"host": "edge", "file": "conf.d/sec.conf", "content": "server_tokens off;\n", "reason": "hide version"}
+
+    _, text, asked = call("host_apply", args, ("decline", False))
+    assert text == approval.NOT_APPROVED and "-server_tokens on;" in asked[0] and "+server_tokens off;" in asked[0]
+    assert {c[1] for c in calls} == {"show"}  # declined: only reads happened
+
+    _, text, _ = call("host_apply", args, ("accept", True))
+    assert text == "done: applied conf.d/sec.conf" and calls[-1] == ("edge", "apply", "conf.d/sec.conf", "server_tokens off;\n")
+
+    is_error, text, asked = call("host_apply", {**args, "content": "server_tokens on;\n"}, ("accept", True))
+    assert is_error and "already" in text and asked == []
