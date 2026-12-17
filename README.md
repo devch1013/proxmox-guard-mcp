@@ -55,8 +55,8 @@ give it only the pages you want audited, and add:
 
 ```
 OPN_HOST=10.0.0.1
-OPN_KEY=<api key>
-OPN_SECRET_CMD=security find-generic-password -w -s proxmox-guard-opn
+OPN_KEY_CMD=security find-generic-password -w -s proxmox-guard-opn -a key
+OPN_SECRET_CMD=security find-generic-password -w -s proxmox-guard-opn -a secret
 OPN_FINGERPRINT=<SHA-256 fingerprint of the web certificate>
 ```
 
@@ -106,8 +106,9 @@ and inline values, or don't run that check on hosts where they are.
 
 ## Skills
 
-- `infra-audit` — read-only audit of the node and its guests: firewall, accounts and TFA,
-  certificate, storage, backups, guest settings. Reports findings with proposed fixes and
+- `infra-audit` — read-only audit of the node, its guests and the OPNsense firewall:
+  accounts and TFA, certificate, storage, backups, guest settings, loaded firewall and
+  port-forward rules, VPN peers. Reports findings with proposed fixes and
   changes nothing.
 
 For Claude Code, link it into your skills directory:

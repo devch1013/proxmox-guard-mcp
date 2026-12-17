@@ -7,7 +7,7 @@ what keeps access read-only. Give the API user only the pages you want audited a
 Environment:
     OPN_HOST            firewall hostname or IP (required)
     OPN_PORT            web interface port (default 443)
-    OPN_KEY             API key (System > Access > Users > API keys)
+    OPN_KEY             API key (System > Access > Users > API keys), or OPN_KEY_CMD
     OPN_SECRET          the key's secret, or
     OPN_SECRET_CMD      a command that prints it
     OPN_FINGERPRINT     SHA-256 fingerprint of the web certificate (it is self-signed by
@@ -43,11 +43,31 @@ def check_path(path: str) -> str:
     return path
 
 
+def pf_rules(data: Any, contains: str = "") -> Any:
+    """/diagnostics/firewall/pf_statistics/rules as {section: ["rule text [N packets]"]}.
+
+    The raw form is keyed by rule text with seven counters each; the text is what matters.
+    """
+    if not (isinstance(data, dict) and isinstance(data.get("rules"), dict)):
+        return data
+    out = {}
+    for section, rules in data["rules"].items():
+        lines = [
+            re.sub(r' label "[0-9a-f]{32}"', "", text) + f" [{stats.get('packets', '?')} packets]"
+            for text, stats in rules.items()
+            if isinstance(stats, dict) and contains.lower() in text.lower()
+        ]
+        if lines:
+            out[section] = lines
+    return out
+
+
 class OpnClient:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        host, key = os.getenv("OPN_HOST"), os.getenv("OPN_KEY")
-        if not host or not key:
-            raise ConfigError("Set OPN_HOST and OPN_KEY")
+        host = os.getenv("OPN_HOST")
+        if not host:
+            raise ConfigError("Set OPN_HOST")
+        key = _secret("OPN_KEY")
         port = int(os.getenv("OPN_PORT", "443"))
         self.origin = f"https://{host}:{port}"
         self._http = httpx.AsyncClient(

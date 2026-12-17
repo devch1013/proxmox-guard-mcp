@@ -57,6 +57,36 @@ Get the node names from `/nodes` (`fields: node,status`), then for each node `{n
    then `"passwordauthentication"`), `pending_updates`, `failed_services`. Flag services
    listening on all addresses that only need the LAN, root login by password, no firewall.
 
+## OPNsense (only if `opn_get` is configured)
+
+OPNsense has no endpoint list to search; use these paths.
+
+1. **Layout** — `/interfaces/overview/interfaces_info`
+   (`device,identifier,description,status,addr4,gateways`). Know which device is WAN, LAN
+   and VPN before reading rules: rules name devices (`vtnet0`), not roles.
+2. **Loaded rules** — `/diagnostics/firewall/pf_statistics/rules` is what the firewall
+   really enforces; `/firewall/filter/search_rule` misses rules made in the web UI. Read it
+   three times with `contains`: `"rdr"` (port forwards), `"pass in"` (what is let in),
+   `"nat on"` (outbound NAT). For every forward and every `pass in` on the WAN device, ask:
+   does the target still exist and run (match addresses against Proxmox guests and
+   `/diagnostics/interface/get_arp`)? Is the source `any` when it could be an alias? Flag
+   forwards to stopped or deleted guests, rules naming subnets no interface has, `pass`
+   rules with zero packets that look forgotten, and VPN or guest networks allowed to
+   `any` when they need one host.
+3. **VPN** — `/wireguard/service/show`
+   (`type,name,allowed-ips,endpoint,peer-status,latest-handshake-age`). Flag peers that
+   never completed a handshake: unused keys that still open the door.
+4. **Firmware** — `/core/firmware/status` (`product,status,status_msg,needs_reboot`) and
+   `/diagnostics/system/system_information`. Compare the version with the current release
+   series; a firewall several releases behind is High when anything is forwarded to it.
+5. **Accounts** — `/auth/user/search` (`name,disabled,otp_seed,%group_memberships`).
+   `otp_seed` is masked when set and empty when not: flag admins with it empty.
+6. **Services** — `/core/service/search` (`name,running`). Flag expected services not
+   running and unexpected ones running.
+
+A forward on the firewall is only reachable from the internet if the upstream router also
+forwards to it. The tools can't see that router: say so, and suggest testing from outside.
+
 Logs (`syslog`, `journal`) need `Sys.Syslog` and are out of scope for the audit token.
 
 ## Report
