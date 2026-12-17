@@ -84,6 +84,10 @@ OPNsense has no endpoint list to search; use these paths.
 6. **Services** — `/core/service/search` (`name,running`). Flag expected services not
    running and unexpected ones running.
 
+Packet and handshake counters restart when the firewall boots. Before calling a rule or
+peer unused, check how long it has been up; after a recent boot, say "no traffic since boot
+(N hours)" and leave the judgement to the user.
+
 A forward on the firewall is only reachable from the internet if the upstream router also
 forwards to it. The tools can't see that router: say so, and suggest testing from outside.
 

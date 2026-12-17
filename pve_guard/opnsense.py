@@ -1,8 +1,9 @@
-"""Read-only OPNsense API client.
+"""OPNsense API client.
 
 OPNsense has no read-only role: a privilege on a page covers its read and its write calls.
-Its API reads with GET and changes with POST, so this client, which can only send GET, is
-what keeps access read-only. Give the API user only the pages you want audited anyway.
+Its API reads with GET and changes with POST. So reads are kept read-only here (`get` can
+only send GET), and `post` is reachable only through server.opn_write, which asks the user
+first. Give the API user only the pages you want reachable anyway.
 
 Environment:
     OPN_HOST            firewall hostname or IP (required)
@@ -35,10 +36,22 @@ _ACTION = re.compile(
 )
 
 
-def check_path(path: str) -> str:
+# Off limits both ways. Reading /core/backup returns the whole configuration with every key
+# and password hash in it. Writing: accounts and API keys (could widen this server's own
+# access), firmware and power (the firewall drops off mid-change; do those in its web UI),
+# cron (it runs commands).
+_NEVER = re.compile(r"/core/backup/|/auth/|/core/firmware/|/core/system/(reboot|halt|poweroff)|/cron/")
+
+
+def check_path(path: str, write: bool = False) -> str:
     if not _PATH.fullmatch(path) or ".." in path:
         raise ValueError("path must look like /firewall/filter/search_rule")
-    if _ACTION.fullmatch(path.split("/")[3]):
+    if write:
+        if _NEVER.search(path + "/"):
+            raise ValueError(f"{path} can't be changed through this server; use the OPNsense web UI")
+    elif path.startswith("/core/backup/"):
+        raise ValueError("configuration backups contain every secret and are not readable here")
+    elif _ACTION.fullmatch(path.split("/")[3]):
         raise ValueError(f"{path} looks like an action, not a read")
     return path
 
@@ -79,6 +92,15 @@ class OpnClient:
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         r = await self._http.get(f"{self.origin}/api{check_path(path)}", params=params)
+        if r.is_redirect:
+            raise RuntimeError("OPNsense redirected to the login page: check OPN_KEY and its secret")
+        if r.is_error:
+            raise RuntimeError(f"{r.status_code} {r.reason_phrase}: {r.text.strip()[:300]}")
+        return r.json()
+
+    async def post(self, path: str, body: dict[str, Any] | None = None) -> Any:
+        """Only server.opn_write calls this, after the user approves the exact request."""
+        r = await self._http.post(f"{self.origin}/api{check_path(path, write=True)}", json=body or {})
         if r.is_redirect:
             raise RuntimeError("OPNsense redirected to the login page: check OPN_KEY and its secret")
         if r.is_error:
