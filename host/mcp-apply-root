@@ -1,0 +1,91 @@
+#!/bin/sh
+# mcp-apply-root: the only thing the mcp-apply SSH key can do as root (see install-apply.sh).
+#
+#   show     <dir> <name>   print the file (nothing if it doesn't exist)
+#   apply    <dir> <name>   replace the file with stdin, test, reload; undo if the test fails
+#   rollback <dir> <name>   put back the newest backup, test, reload
+#
+# <dir> is conf.d or sites-available under /etc/nginx; <name> is a plain file name. Nothing
+# else is writable, and nginx is only ever tested and reloaded, never given other arguments.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+umask 022
+
+# Overridable for the test suite only; sudo's env_reset drops these for real callers.
+ROOT=${MCP_APPLY_NGINX_DIR:-/etc/nginx}
+BACKUPS=${MCP_APPLY_BACKUP_DIR:-/var/backups/mcp-apply}
+NGINX=${MCP_APPLY_NGINX:-/usr/sbin/nginx}
+RELOAD=${MCP_APPLY_RELOAD:-systemctl reload nginx}
+MAX_BYTES=262144
+
+die() { echo "$*" >&2; exit 2; }
+
+[ $# -eq 3 ] || die "usage: show|apply|rollback <conf.d|sites-available> <name>"
+action=$1 dir=$2 name=$3
+case "$dir" in conf.d | sites-available) ;; *) die "dir must be conf.d or sites-available" ;; esac
+case "$name" in
+"" | .* | *[!A-Za-z0-9._-]*) die "invalid file name" ;;
+esac
+[ ${#name} -le 64 ] || die "invalid file name"
+target=$ROOT/$dir/$name
+# A symlink here could point the write anywhere.
+[ ! -L "$target" ] || die "$dir/$name is a symlink; edit its target by hand"
+[ -d "$ROOT/$dir" ] || die "$ROOT/$dir does not exist on this host"
+
+test_and_reload() {
+    if out=$($NGINX -t 2>&1); then
+        $RELOAD
+        return 0
+    fi
+    echo "$out" >&2
+    return 1
+}
+
+case "$action" in
+show)
+    [ ! -f "$target" ] || cat "$target"
+    ;;
+apply)
+    mkdir -p "$BACKUPS"
+    chmod 700 "$BACKUPS"
+    new=$(mktemp "$ROOT/$dir/.mcp-apply.XXXXXX")
+    trap 'rm -f "$new"' EXIT
+    head -c $((MAX_BYTES + 1)) >"$new"
+    [ "$(wc -c <"$new")" -le $MAX_BYTES ] || die "file too large"
+    [ -s "$new" ] || die "refusing to write an empty file"
+    backup=
+    if [ -f "$target" ]; then
+        backup=$BACKUPS/${dir}__$name.$(date +%Y%m%d-%H%M%S)
+        cp -p "$target" "$backup"
+    fi
+    chmod 644 "$new"
+    mv "$new" "$target"
+    if test_and_reload; then
+        echo "applied $dir/$name${backup:+ (backup: $backup)}"
+    else
+        if [ -n "$backup" ]; then cp -p "$backup" "$target"; else rm -f "$target"; fi
+        echo "nginx -t failed; $dir/$name was put back as it was. Nothing was reloaded." >&2
+        exit 1
+    fi
+    ;;
+rollback)
+    backup=$(ls -1 "$BACKUPS/${dir}__$name".* 2>/dev/null | sort | tail -n 1)
+    [ -n "$backup" ] || die "no backup of $dir/$name"
+    keep=$(mktemp "$BACKUPS/.undo.XXXXXX")
+    [ ! -f "$target" ] || cp -p "$target" "$keep"
+    cp -p "$backup" "$target"
+    if test_and_reload; then
+        rm -f "$keep"
+        echo "restored $dir/$name from $backup"
+    else
+        if [ -s "$keep" ]; then cp -p "$keep" "$target"; fi
+        rm -f "$keep"
+        echo "nginx -t failed with the backup; $dir/$name left as it was." >&2
+        exit 1
+    fi
+    ;;
+*)
+    die "unknown action"
+    ;;
+esac
