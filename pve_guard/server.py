@@ -7,15 +7,19 @@ Change, each one only after the user approves it: pve_write, opn_write.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import re
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.elicitation import ElicitationResult
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp.types import ToolAnnotations
 
 from . import approval, hosts, opnsense, schema
@@ -35,6 +39,25 @@ server = MCPServer(
 )
 READ_ONLY = ToolAnnotations(read_only_hint=True)
 CHANGES = ToolAnnotations(read_only_hint=False, destructive_hint=True)
+
+
+
+def tool(annotations: ToolAnnotations):
+    """server.tool, plus: our own error messages reach the model. The SDK hides the text of
+    any exception but ToolError, and ours say what to do next (which path, which setting)."""
+
+    def register(fn):
+        @functools.wraps(fn)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await fn(*args, **kwargs)
+            except (ValueError, RuntimeError, ConfigError) as e:
+                raise ToolError(str(e)) from e
+
+        return server.tool(annotations=annotations, structured_output=False)(run)
+
+    return register
+
 
 SCHEMA_MAX_AGE = 7 * 24 * 3600
 # ponytail: name-based heuristic; values under other key names pass through. The real
@@ -116,7 +139,7 @@ def shape(data: Any, fields: list[str] | None, limit: int) -> str:
     return json.dumps(data, separators=(",", ":"), ensure_ascii=False, default=str) + note
 
 
-@server.tool(annotations=READ_ONLY, structured_output=False)
+@tool(READ_ONLY)
 async def pve_search(query: str = "", method: str = "", path: str = "") -> str:
     """Find Proxmox VE API endpoints. Give `query` (words, e.g. "vm snapshot") for a ranked
     list, optionally limited to one HTTP `method`. Give `path` (a template from that list,
@@ -128,7 +151,7 @@ async def pve_search(query: str = "", method: str = "", path: str = "") -> str:
     return "\n".join(f"{ep.method} {ep.path} — {ep.summary}" for ep in hits) or "No match"
 
 
-@server.tool(annotations=READ_ONLY, structured_output=False)
+@tool(READ_ONLY)
 async def pve_get(
     path: str, params: dict[str, Any] | None = None, fields: list[str] | None = None, limit: int = 50
 ) -> str:
@@ -140,7 +163,7 @@ async def pve_get(
     return shape(await client().get(schema.encode(path), params), fields, limit)
 
 
-@server.tool(annotations=READ_ONLY, structured_output=False)
+@tool(READ_ONLY)
 async def task_wait(upid: str, timeout: int = 120) -> str:
     """Wait for a Proxmox task (the UPID a change returns) and report how it ended, with the
     end of its log if it failed."""
@@ -161,9 +184,49 @@ async def task_wait(upid: str, timeout: int = 120) -> str:
     return f"{status.get('exitstatus')}\n" + "\n".join(str(line.get("t", "")) for line in log[-15:])
 
 
-@server.tool(annotations=CHANGES, structured_output=False)
+Answer = ElicitationResult[approval.Approve]
+
+
+async def _pve_change(method: str, path: str) -> schema.Endpoint:
+    ep = schema.match(await endpoints(), method.upper(), path) if method.upper() in ("POST", "PUT", "DELETE") else None
+    if ep is None:
+        raise ToolError(f"{method} {path} is not a change endpoint of this Proxmox version; find one with pve_search")
+    if schema.no_write(ep.path):
+        raise ToolError(f"{ep.path} can't be changed through this server")
+    return ep
+
+
+async def _ask_pve(
+    method: str, path: str, params: dict[str, Any] | None = None, reason: str = ""
+) -> Elicit[approval.Approve]:
+    """Runs before pve_write: checks the request, then has the client ask the user."""
+    ep = await _pve_change(method, path)
+    return Elicit(
+        f"Proxmox change\n\n{method.upper()} {path}\n{json.dumps(params or {}, ensure_ascii=False, indent=1)}\n\n"
+        f"What this endpoint does: {ep.summary}\nReason given by the assistant: {reason or '(none)'}",
+        approval.Approve,
+    )
+
+
+async def _ask_opn(path: str, body: dict[str, Any] | None = None, reason: str = "") -> Elicit[approval.Approve]:
+    try:
+        opnsense.check_path(path, write=True)
+    except ValueError as e:
+        raise ToolError(str(e)) from e
+    return Elicit(
+        f"OPNsense firewall change\n\nPOST {path}\n{json.dumps(body or {}, ensure_ascii=False, indent=1)}\n\n"
+        f"Reason given by the assistant: {reason or '(none)'}",
+        approval.Approve,
+    )
+
+
+@tool(CHANGES)
 async def pve_write(
-    method: str, path: str, ctx: Context, params: dict[str, Any] | None = None, reason: str = ""
+    method: str,
+    path: str,
+    answer: Annotated[Answer, Resolve(_ask_pve)],
+    params: dict[str, Any] | None = None,
+    reason: str = "",
 ) -> str:
     """Change something through the Proxmox VE API: `method` POST, PUT or DELETE on a
     concrete `path` with `params` (find them with pve_search). The user is shown exactly this
@@ -171,40 +234,29 @@ async def pve_write(
     commands and consoles can't be changed here. Long operations return a UPID: pass it to
     task_wait."""
     method = method.upper()
-    ep = schema.match(await endpoints(), method, path) if method in ("POST", "PUT", "DELETE") else None
-    if ep is None:
-        raise ValueError(f"{method} {path} is not a change endpoint of this Proxmox version; find one with pve_search")
-    if schema.no_write(ep.path):
-        raise ValueError(f"{ep.path} can't be changed through this server")
+    await _pve_change(method, path)  # again: the answer must never be the only check
     global _writer
     if _writer is None:
         _writer = WriteClient()
     request = {"tool": "pve_write", "method": method, "path": path, "params": redact(params or {})}
-    summary = (
-        f"Proxmox change\n\n{method} {path}\n{json.dumps(params or {}, ensure_ascii=False, indent=1)}\n\n"
-        f"What this endpoint does: {ep.summary}\nReason given by the assistant: {reason or '(none)'}"
-    )
-    result = await approval.apply(ctx, request, summary, lambda: _writer.request(method, schema.encode(path), params))
+    result = await approval.apply(answer, request, lambda: _writer.request(method, schema.encode(path), params))
     return result if result is approval.NOT_APPROVED else "done: " + shape(result, None, 50)
 
 
-@server.tool(annotations=CHANGES, structured_output=False)
-async def opn_write(path: str, ctx: Context, body: dict[str, Any] | None = None, reason: str = "") -> str:
+@tool(CHANGES)
+async def opn_write(
+    path: str, answer: Annotated[Answer, Resolve(_ask_opn)], body: dict[str, Any] | None = None, reason: str = ""
+) -> str:
     """Change something on the OPNsense firewall: POST `body` to /module/controller/command,
     e.g. /wireguard/client/del_client/<uuid> then /wireguard/service/reconfigure. The user is
     shown exactly this request and must approve it; say why in `reason`. Accounts, firmware,
     power, backups and cron can't be changed here."""
-    opnsense.check_path(path, write=True)
     request = {"tool": "opn_write", "path": path, "body": redact(body or {})}
-    summary = (
-        f"OPNsense firewall change\n\nPOST {path}\n{json.dumps(body or {}, ensure_ascii=False, indent=1)}\n\n"
-        f"Reason given by the assistant: {reason or '(none)'}"
-    )
-    result = await approval.apply(ctx, request, summary, lambda: opn().post(path, body))
+    result = await approval.apply(answer, request, lambda: opn().post(path, body))
     return result if result is approval.NOT_APPROVED else "done: " + shape(result, None, 50)
 
 
-@server.tool(annotations=READ_ONLY, structured_output=False)
+@tool(READ_ONLY)
 async def opn_get(
     path: str,
     params: dict[str, Any] | None = None,
@@ -226,7 +278,7 @@ async def opn_get(
     return shape(data, fields, limit)
 
 
-@server.tool(annotations=READ_ONLY, structured_output=False)
+@tool(READ_ONLY)
 async def host_check(host: str = "", check: str = "list", contains: str = "") -> str:
     """Run a predefined read-only check inside a host or guest. No `host` lists the known
     hosts; `check` "list" shows what that host offers (e.g. nginx_config, listening_ports,
