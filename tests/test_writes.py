@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from mcp import Client
+from mcp.shared.exceptions import MCPError
+from mcp.types import ElicitResult
 
 from pve_guard import approval, opnsense, schema, server
 from pve_guard.client import WriteClient
@@ -21,17 +24,22 @@ APIDOC = """const apiSchema = [
 ];"""
 
 
-class Ctx:
-    """Stands in for the MCP context: answers the approval prompt as told."""
+def call(tool, args, answer):
+    """Call a tool through the SDK's in-process client; `answer` is what the user clicks:
+    (action, approve) or None for a client that can't show prompts."""
+    asked = []
 
-    def __init__(self, action="accept", approve=True, fail=False):
-        self.action, self.approve, self.fail, self.asked = action, approve, fail, []
+    async def on_elicit(context, params):
+        asked.append(params.message)
+        action, approve = answer
+        return ElicitResult(action=action, content={"approve": approve} if action == "accept" else None)
 
-    async def elicit(self, message, schema):
-        self.asked.append(message)
-        if self.fail:
-            raise RuntimeError("client has no elicitation")
-        return SimpleNamespace(action=self.action, data=SimpleNamespace(approve=self.approve))
+    async def run():
+        async with Client(server.server, elicitation_callback=on_elicit if answer else None) as client:
+            result = await client.call_tool(tool, args)
+            return result.is_error, result.content[0].text
+
+    return (*asyncio.run(run()), asked)
 
 
 @pytest.fixture
@@ -51,24 +59,25 @@ def pve(monkeypatch, tmp_path):
     return SimpleNamespace(sent=sent, log=lambda: [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()])
 
 
+CHANGE = {"method": "put", "path": "/nodes/n1/qemu/124/config",
+          "params": {"protection": 1, "cipassword": "x"}, "reason": "protect the firewall VM"}  # fmt: skip
+
+
 def test_write_needs_explicit_yes(pve):
-    call = lambda ctx: asyncio.run(  # noqa: E731
-        server.pve_write("put", "/nodes/n1/qemu/124/config", ctx, {"protection": 1, "cipassword": "x"}, "protect the firewall VM")
-    )
-    for ctx in (Ctx("decline"), Ctx("cancel"), Ctx("accept", approve=False)):
-        assert call(ctx) == approval.NOT_APPROVED
-    with pytest.raises(RuntimeError, match="Nothing was changed"):
-        call(Ctx(fail=True))
+    for answer in (("decline", False), ("cancel", False), ("accept", False)):
+        is_error, text, asked = call("pve_write", CHANGE, answer)
+        assert text == approval.NOT_APPROVED and len(asked) == 1
+    with pytest.raises((MCPError, BaseExceptionGroup)):  # a client that can't prompt is refused
+        call("pve_write", CHANGE, None)
     assert pve.sent == []  # nothing reached Proxmox
 
-    ctx = Ctx()
-    assert call(ctx).startswith("done")
-    assert "PUT /nodes/n1/qemu/124/config" in ctx.asked[0] and "protect the firewall VM" in ctx.asked[0]
+    is_error, text, asked = call("pve_write", CHANGE, ("accept", True))
+    assert not is_error and text.startswith("done")
+    assert "PUT /nodes/n1/qemu/124/config" in asked[0] and "protect the firewall VM" in asked[0]
     (req,) = pve.sent
     assert req.method == "PUT" and req.headers["authorization"] == "PVEAPIToken=ops@pve!w=wsecret"
     assert b"protection=1" in req.content
-    outcomes = [e["outcome"] for e in pve.log()]
-    assert outcomes == ["not approved"] * 3 + ["no approval prompt", "applied"]
+    assert [e["outcome"] for e in pve.log()] == ["not approved"] * 3 + ["applied"]
     assert all(e["params"]["cipassword"] == "***" for e in pve.log())  # secrets stay out of the log
 
 
@@ -76,10 +85,9 @@ def test_some_endpoints_are_never_writable(pve):
     for method, path in [("POST", "/nodes/n1/qemu/100/agent/exec"), ("POST", "/nodes/n1/qemu/100/monitor"),
                          ("PUT", "/access/acl"), ("GET", "/nodes/n1/qemu/100/config"),
                          ("PUT", "/nodes/n1/qemu/100/nothing"), ("PUT", "/nodes/n1/qemu/../100/config")]:  # fmt: skip
-        ctx = Ctx()
-        with pytest.raises(ValueError):
-            asyncio.run(server.pve_write(method, path, ctx, {}))
-        assert ctx.asked == [] and pve.sent == []  # refused before anyone is asked
+        is_error, text, asked = call("pve_write", {"method": method, "path": path}, ("accept", True))
+        assert is_error and asked == [] and pve.sent == []  # refused before anyone is asked
+        assert "can't be changed" in text or "not a change endpoint" in text  # and the model is told why
 
 
 def test_opnsense_write_limits():

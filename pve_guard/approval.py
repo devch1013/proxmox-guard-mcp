@@ -1,7 +1,8 @@
 """Changes run only after the user approves the exact request, and every attempt is logged.
 
 Approval is an MCP elicitation: the client shows the request to the person at the keyboard.
-A client that can't do that gets a refusal, never a silent yes. The log is JSON lines in
+The tools declare it as a `Resolve(...)` parameter, so the SDK asks before the tool body runs
+and refuses the call for a client that can't prompt; there is no path to a silent yes. The log is JSON lines in
 GUARD_AUDIT_LOG (default ~/.local/state/proxmox-guard-mcp/audit.jsonl).
 """
 
@@ -33,18 +34,10 @@ def audit(**event: Any) -> None:
         f.write(line + "\n")
 
 
-async def apply(ctx: Any, request: dict[str, Any], summary: str, do: Callable[[], Awaitable[Any]]) -> Any:
-    """Ask the user about `summary`; run `do` only on an explicit yes. Returns its result,
-    or NOT_APPROVED."""
-    try:
-        answer = await ctx.elicit(summary, Approve)
-    except Exception as e:
-        audit(**request, outcome="no approval prompt", error=str(e))
-        raise RuntimeError(
-            f"Could not ask the user to approve this ({e}). Nothing was changed. "
-            "Show the user the request so they can apply it themselves."
-        ) from e
-    if answer.action != "accept" or not (answer.data and answer.data.approve):
+async def apply(answer: Any, request: dict[str, Any], do: Callable[[], Awaitable[Any]]) -> Any:
+    """Run `do` only if `answer` (the user's reply to the prompt) is an explicit yes.
+    Returns its result, or NOT_APPROVED."""
+    if getattr(answer, "action", None) != "accept" or not getattr(getattr(answer, "data", None), "approve", False):
         audit(**request, outcome="not approved")
         return NOT_APPROVED
     try:
