@@ -14,7 +14,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
-from . import hosts, schema
+from . import hosts, opnsense, schema
 from .client import ConfigError, ReadClient
 from .opnsense import OpnClient
 
@@ -126,15 +126,24 @@ async def pve_get(
 
 @server.tool(annotations=READ_ONLY, structured_output=False)
 async def opn_get(
-    path: str, params: dict[str, Any] | None = None, fields: list[str] | None = None, limit: int = 50
+    path: str,
+    params: dict[str, Any] | None = None,
+    fields: list[str] | None = None,
+    limit: int = 50,
+    contains: str = "",
 ) -> str:
     """Read from the OPNsense firewall API. `path` is /module/controller/command, e.g.
-    /firewall/filter/search_rule or /core/firmware/status. `params` are query parameters.
-    Results with `rows` return the rows; `fields` and `limit` keep them small."""
+    /interfaces/overview/interfaces_info or /wireguard/service/show. `params` are query
+    parameters. Results with `rows` return the rows; `fields` and `limit` keep them small.
+    /diagnostics/firewall/pf_statistics/rules gives the rules actually loaded (filter, nat,
+    rdr) as text; `contains` keeps matching rules, e.g. "pass in" or "rdr"."""
     global _opn
     if _opn is None:
         _opn = OpnClient()
     data = await _opn.get(path, params)
+    if path.startswith("/diagnostics/firewall/pf_statistics"):
+        # Not through shape(): rule text is not a secret, and a list of 100 rules is the point.
+        return json.dumps(opnsense.pf_rules(data, contains), indent=0, ensure_ascii=False)
     if isinstance(data, dict) and isinstance(data.get("rows"), list):
         data = data["rows"]
     return shape(data, fields, limit)

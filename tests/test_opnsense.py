@@ -3,7 +3,7 @@ import asyncio
 import httpx
 import pytest
 
-from pve_guard.opnsense import OpnClient, check_path
+from pve_guard.opnsense import OpnClient, check_path, pf_rules
 
 
 def test_only_reads_pass():
@@ -36,3 +36,18 @@ def test_client_sends_get_with_key(monkeypatch):
     assert seen[0].headers["authorization"] == httpx.BasicAuth("k", "s")._auth_header
     with pytest.raises(RuntimeError, match="login"):
         asyncio.run(client.get("/core/menu/login"))
+
+
+def test_pf_rules_become_text():
+    raw = {"rules": {
+        "filter rules": {
+            '@1 pass in quick on vtnet0 proto tcp from any to 10.0.0.5 port = ssh label "0123456789abcdef0123456789abcdef"': {"packets": 7, "bytes": 1},
+            "@2 block drop in log inet all": {"packets": 0},
+        },
+        "nat rules": {"@0 rdr on vtnet0 proto tcp from any to (vtnet0) port = 2217 -> 10.0.0.5 port 22": {"packets": 3}},
+    }}  # fmt: skip
+    assert pf_rules(raw, "pass in") == {
+        "filter rules": ["@1 pass in quick on vtnet0 proto tcp from any to 10.0.0.5 port = ssh [7 packets]"]
+    }
+    assert len(pf_rules(raw)["filter rules"]) == 2 and "nat rules" in pf_rules(raw, "RDR")
+    assert pf_rules({"status": "ok"}) == {"status": "ok"}
