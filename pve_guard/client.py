@@ -35,16 +35,17 @@ class ConfigError(Exception):
     pass
 
 
-def _secret() -> str:
-    if value := os.getenv("PVE_TOKEN_SECRET"):
+def _secret(prefix: str = "PVE_TOKEN_SECRET") -> str:
+    """The secret in env var `prefix`, or printed by the command in `prefix`_CMD."""
+    if value := os.getenv(prefix):
         return value
-    if cmd := os.getenv("PVE_TOKEN_SECRET_CMD"):
+    if cmd := os.getenv(f"{prefix}_CMD"):
         # No shell: the command is split into arguments and run directly.
         out = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=15)
         if out.returncode != 0 or not out.stdout.strip():
-            raise ConfigError("PVE_TOKEN_SECRET_CMD failed or printed nothing")
+            raise ConfigError(f"{prefix}_CMD failed or printed nothing")
         return out.stdout.strip()
-    raise ConfigError("Set PVE_TOKEN_SECRET or PVE_TOKEN_SECRET_CMD")
+    raise ConfigError(f"Set {prefix} or {prefix}_CMD")
 
 
 def _pinned(host: str, port: int, pin: str) -> ssl.SSLContext:
@@ -55,7 +56,7 @@ def _pinned(host: str, port: int, pin: str) -> ssl.SSLContext:
         raise ConfigError(f"Can't reach {host}:{port} to check its certificate: {e}") from e
     seen = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
     if seen != pin.replace(":", "").strip().lower():
-        raise ConfigError(f"PVE_FINGERPRINT mismatch: {host}:{port} presents {seen}")
+        raise ConfigError(f"certificate fingerprint mismatch: {host}:{port} presents {seen}")
     # That certificate is now the only trust anchor, so every later connection must present
     # it too. The name isn't checked: the pin already identifies the node.
     ctx = ssl.create_default_context(cadata=pem)
@@ -65,14 +66,15 @@ def _pinned(host: str, port: int, pin: str) -> ssl.SSLContext:
     return ctx
 
 
-def _tls(host: str, port: int) -> ssl.SSLContext:
-    if pin := os.getenv("PVE_FINGERPRINT"):
+def _tls(host: str, port: int, prefix: str = "PVE") -> ssl.SSLContext:
+    """TLS settings from `prefix`_FINGERPRINT or `prefix`_CA_FILE (else the system CAs)."""
+    if pin := os.getenv(f"{prefix}_FINGERPRINT"):
         return _pinned(host, port, pin)
-    ca = os.getenv("PVE_CA_FILE")
+    ca = os.getenv(f"{prefix}_CA_FILE")
     try:
         ctx = ssl.create_default_context(cafile=ca or None)
     except (OSError, ssl.SSLError) as e:
-        raise ConfigError(f"PVE_CA_FILE={ca}: {e}") from e
+        raise ConfigError(f"{prefix}_CA_FILE={ca}: {e}") from e
     if ca:
         # Python 3.13 enables strict RFC 5280 checks, which reject certificates older Proxmox
         # releases issued without an Authority Key Identifier. Chain and hostname are still
