@@ -89,9 +89,19 @@ and inline values, or don't run that check on hosts where they are.
 | `host_check` | Run a named read-only check on a host or guest |
 | `task_wait` | Wait for a long-running task |
 
-## Planned skills
+## Skills
 
-`infra-audit`, `exposure-map`, `nginx-review`, `vm-safe-change`
+- `infra-audit` — read-only audit of the node and its guests: firewall, accounts and TFA,
+  certificate, storage, backups, guest settings. Reports findings with proposed fixes and
+  changes nothing.
+
+For Claude Code, link it into your skills directory:
+
+```sh
+ln -s "$PWD/skills/infra-audit" ~/.claude/skills/infra-audit
+```
+
+Planned: `exposure-map`, `nginx-review`, `vm-safe-change`
 
 ## Security model
 
