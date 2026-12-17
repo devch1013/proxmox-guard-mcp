@@ -83,26 +83,52 @@ def _tls(host: str, port: int, prefix: str = "PVE") -> ssl.SSLContext:
     return ctx
 
 
-class ReadClient:
-    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        host, token_id = os.getenv("PVE_HOST"), os.getenv("PVE_TOKEN_ID")
+class _Client:
+    def __init__(self, id_env: str, secret_env: str, transport: httpx.AsyncBaseTransport | None) -> None:
+        host, token_id = os.getenv("PVE_HOST"), os.getenv(id_env)
         if not host or not token_id:
-            raise ConfigError("Set PVE_HOST and PVE_TOKEN_ID")
+            raise ConfigError(f"Set PVE_HOST and {id_env}")
         self.host = host
         port = int(os.getenv("PVE_PORT", "8006"))
         self.origin = f"https://{host}:{port}"
-        self._auth = {"Authorization": f"PVEAPIToken={token_id}={_secret()}"}
+        self._auth = {"Authorization": f"PVEAPIToken={token_id}={_secret(secret_env)}"}
         self._http = httpx.AsyncClient(
             verify=True if transport else _tls(host, port), transport=transport, timeout=30.0
         )
 
-    async def get(self, encoded_path: str, params: dict[str, Any] | None = None) -> Any:
-        """GET an API path (already validated and encoded by schema.match/encode)."""
-        r = await self._http.get(f"{self.origin}/api2/json{encoded_path}", params=params, headers=self._auth)
+    @staticmethod
+    def _data(r: httpx.Response) -> Any:
         if r.is_error:
             detail = r.text.strip()[:300]
             raise RuntimeError(f"{r.status_code} {r.reason_phrase}" + (f": {detail}" if detail else ""))
         return r.json().get("data")
+
+
+class WriteClient(_Client):
+    """Sends changes, with a token of its own: PVE_WRITE_TOKEN_ID and PVE_WRITE_TOKEN_SECRET
+    (or _CMD). Give that token only the privileges you want changes to have; Proxmox enforces
+    them. Only server.pve_write uses this class, after the user approves the exact request."""
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        super().__init__("PVE_WRITE_TOKEN_ID", "PVE_WRITE_TOKEN_SECRET", transport)
+
+    async def request(self, method: str, encoded_path: str, params: dict[str, Any] | None = None) -> Any:
+        if method not in ("POST", "PUT", "DELETE"):
+            raise ValueError("method must be POST, PUT or DELETE")
+        url = f"{self.origin}/api2/json{encoded_path}"
+        body = {"params": params} if method == "DELETE" else {"data": params}
+        return self._data(await self._http.request(method, url, headers=self._auth, **body))
+
+
+class ReadClient(_Client):
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        super().__init__("PVE_TOKEN_ID", "PVE_TOKEN_SECRET", transport)
+
+    async def get(self, encoded_path: str, params: dict[str, Any] | None = None) -> Any:
+        """GET an API path (already validated and encoded by schema.match/encode)."""
+        return self._data(
+            await self._http.get(f"{self.origin}/api2/json{encoded_path}", params=params, headers=self._auth)
+        )
 
     async def fetch_schema(self) -> str:
         """apidoc.js as served by the node. Sent without the API token: it's a public file."""

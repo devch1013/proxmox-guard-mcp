@@ -120,3 +120,17 @@ def describe(endpoints: list[Endpoint], path: str) -> str:
             note = (spec.get("description") or "").strip().split("\n", 1)[0][:90]
             lines.append(f"  {name}{'?' if spec.get('optional') else ''}: {kind} {note}".rstrip())
     return "\n".join(lines)
+
+
+# Never writable, whatever the token allows and whoever approves: accounts and permissions
+# (a change there could widen this server's own access), and anything that runs commands or
+# opens a console (guest agent, QEMU monitor, shells, tunnels).
+_NO_WRITE = re.compile(
+    r"^/access(/|$)|/agent(/|$)|/(termproxy|vncproxy|spiceproxy|vncshell|spiceshell|vncwebsocket|"
+    r"mtunnel|mtunnelwebsocket|execute|monitor)$"
+)
+
+
+def no_write(template: str) -> bool:
+    """True if this endpoint template is off limits for writes."""
+    return bool(_NO_WRITE.search(template))

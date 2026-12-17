@@ -94,15 +94,38 @@ a host by name from `hosts.json`; no other address can be reached.
 Note that `nginx_config` output goes to the model. Keep secrets out of nginx config comments
 and inline values, or don't run that check on hosts where they are.
 
-## Planned tools
+## Tools
 
 | Tool | Purpose |
 | --- | --- |
 | `pve_search` | Find an endpoint in the Proxmox VE API schema |
 | `pve_get` | Read call, with field selection to keep results small |
-| `pve_write` | Write call: guarded, user-approved, audit-logged |
+| `task_wait` | Wait for a long-running Proxmox task and report how it ended |
+| `opn_get` | Read from the OPNsense API, including the loaded firewall rules |
 | `host_check` | Run a named read-only check on a host or guest |
-| `task_wait` | Wait for a long-running task |
+| `pve_write` | Change through the Proxmox API, after the user approves the request |
+| `opn_write` | Change on OPNsense, after the user approves the request |
+
+## Changes
+
+Nothing changes unless the person at the keyboard says yes to the exact request:
+
+1. The tool checks the request (a real change endpoint; not on the never-writable list).
+2. The client shows it to the user (an MCP elicitation): method, path, parameters, what the
+   endpoint does, and the assistant's stated reason. No prompt support means no change.
+3. On an explicit yes it runs, with a token of its own for Proxmox:
+
+   ```
+   PVE_WRITE_TOKEN_ID=ops@pve!guard-write
+   PVE_WRITE_TOKEN_SECRET_CMD=security find-generic-password -w -s proxmox-guard-write
+   ```
+
+   Give that token only the privileges changes should have (for example `PVEVMAdmin` on
+   `/vms`); without it `pve_write` is unavailable and everything else still works.
+4. Every attempt, approved or not, is appended to `~/.local/state/proxmox-guard-mcp/audit.jsonl`.
+
+Never writable, whoever approves: Proxmox accounts and permissions, guest-agent commands,
+the QEMU monitor, consoles and tunnels; OPNsense accounts, firmware, power, backups and cron.
 
 ## Skills
 
@@ -126,7 +149,9 @@ Planned: `exposure-map`, `nginx-review`, `vm-safe-change`
   Proxmox's own permissions are the real boundary; server-side guards are a second layer.
 - TLS verification on by default; fails closed.
 - Tool output is untrusted input (logs, VM names and config comments can carry text written
-  by an attacker), so no write runs on the model's decision alone.
+  by an attacker), so no write runs on the model's decision alone: the user approves each one.
+- The approval prompt is shown by the MCP client. A client configured to answer such prompts
+  automatically removes that protection; the write token's privileges still apply.
 - Secrets come from the OS keychain or environment, never from the repository.
 
 ## License
